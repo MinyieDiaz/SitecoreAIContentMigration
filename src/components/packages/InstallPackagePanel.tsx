@@ -33,7 +33,7 @@ import { credentialedInstallDestination, sdkInstallDestination } from "@/lib/pac
 import { hasUnconfirmedConsume } from "@/lib/consume";
 import { installPackageProgress } from "@/lib/jobs";
 import { MERGE_STRATEGY_LABELS, SCOPE_LABELS } from "@/lib/labels";
-import { readPackageArchive } from "@/lib/packages/archive";
+import { readPackageArchive, type PackageChunkReader } from "@/lib/packages/archive";
 import { getSitecoreContextId } from "@/lib/sitecore/xmcContext";
 import type { ResourceAccessEntry } from "@/hooks/use-marketplace-client";
 import type { InstallPackageJob, PackageManifest } from "@/lib/types";
@@ -47,7 +47,7 @@ export function InstallPackagePanel() {
   const [authMode, setAuthMode] = useState<AuthMode>("granted");
   const [target, setTarget] = useState<ResourceAccessEntry | null>(null);
   const [manifest, setManifest] = useState<PackageManifest | null>(null);
-  const [getChunk, setGetChunk] = useState<((chunkSetId: string, chunkId: number) => Uint8Array) | null>(null);
+  const [getChunk, setGetChunk] = useState<PackageChunkReader | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);

@@ -65,6 +65,10 @@ export type ConsumeOutcome = "transferred" | "transferred-with-errors" | "error"
 // header this app used to parse a `sourceName` out of. The outcome is tracked
 // by blobName instead, through GetBlobState (destinationState/consumeOutcome).
 export interface ChunkSetProgress {
+  // The source transfer this chunk set came from. A job can hold more than one
+  // source transfer (see SourceTransfer), so chunk/complete calls must use this
+  // rather than a single job-level ID.
+  transferId: string;
   chunkSetId: string;
   chunkCount: number;
   // From the source's status response once the transfer is prepared -- shown
@@ -79,8 +83,9 @@ export interface ChunkSetProgress {
   destinationState?: string;
   // Set once the destination reaches a terminal state for this chunk set.
   consumeOutcome?: ConsumeOutcome;
-  // Resolved once the source transfer is prepared (resolveChunkSetIsMedia in
-  // clientTransfer.ts); package manifests carry it through to install time.
+  // Inherited from the source transfer the chunk set came from -- every source
+  // transfer holds only media library items or only other items (see
+  // SourceTransfer). Package manifests carry it through to install time.
   isMedia?: boolean;
   // Only populated by the credentialed install destination -- the raw Item
   // Transfer API's startConsume returns a `location` header carrying this,
@@ -90,12 +95,27 @@ export interface ChunkSetProgress {
   sourceName?: string | null;
 }
 
+// saveChunk needs each chunk's isMedia flag. The real value is in getChunk's
+// Content-Disposition header, which the Marketplace SDK doesn't expose, and the
+// source doesn't say which selected items went into which chunk set. So a
+// selection is split into one source transfer per group -- media library items
+// and everything else -- and every chunk set of a transfer shares its isMedia.
+// A selection that's all one kind is a single transfer, as before.
+export interface SourceTransfer {
+  transferId: string;
+  isMedia: boolean;
+  // Set once the source reports the transfer Completed and its chunk sets have
+  // been appended to the job's chunkSets.
+  prepared: boolean;
+}
+
 export interface TransferJob {
   jobId: string;
   createdAt: number;
   items: SelectedItem[];
   status: JobStatus;
-  sourceTransferId?: string;
+  // In creation order; one per media/non-media group (groupItemsByMedia).
+  sourceTransfers?: SourceTransfer[];
   // When the "preparing" phase started -- bounds how long we wait for the
   // source to finish building the transfer.
   preparingSince?: number;
@@ -110,13 +130,19 @@ export interface TransferJob {
 // Bumped whenever the package zip layout or manifest shape changes in a way
 // that breaks reading older packages -- readPackageArchive refuses anything
 // else rather than guessing at a shape it wasn't written for.
-export const PACKAGE_FORMAT_VERSION = 1;
+// Version 2 moved transferId from the manifest onto each chunk set, since a
+// package can now hold more than one source transfer. readPackageArchive still
+// reads version 1 by copying its single transferId onto every chunk set.
+export const PACKAGE_FORMAT_VERSION = 2;
 
-// isMedia is resolved at generate time (from the item path, same as the
-// wizard's stepTransferringChunks) and baked into the manifest, because at
-// install time the originating item path is only known through the manifest
-// itself -- there is nothing left to re-derive it from.
+// isMedia is resolved at generate time (from the source transfer the chunk set
+// came from -- see SourceTransfer) and baked into the manifest, because at
+// install time there is nothing left to re-derive it from.
 export interface PackageChunkSetManifest {
+  // Reused verbatim at install time -- the destination blob is named
+  // contentTransfer-{transferId}-{chunkSetId}.raif, so keeping the original
+  // id keeps the archived chunk bytes and their addressing consistent.
+  transferId: string;
   chunkSetId: string;
   chunkCount: number;
   totalItemCount: number;
@@ -129,10 +155,6 @@ export interface PackageManifest {
   packageId: string;
   createdAt: string;
   sourceEnvironment: string;
-  // Reused verbatim at install time -- the destination blob is named
-  // contentTransfer-{transferId}-{chunkSetId}.raif, so keeping the original
-  // id keeps the archived chunk bytes and their addressing consistent.
-  transferId: string;
   items: SelectedItem[];
   chunkSets: PackageChunkSetManifest[];
 }
@@ -152,7 +174,7 @@ export interface GeneratePackageJob {
   createdAt: number;
   items: SelectedItem[];
   status: Exclude<PackageJobStatus, "consuming" | "done-with-errors">;
-  sourceTransferId?: string;
+  sourceTransfers?: SourceTransfer[];
   preparingSince?: number;
   chunkSets?: ChunkSetProgress[];
   error?: string;

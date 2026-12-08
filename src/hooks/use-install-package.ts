@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback } from "react";
+import type { PackageChunkReader } from "@/lib/packages/archive";
 import type { InstallDestination } from "@/lib/packages/installDestination";
 import { useStepLoop } from "@/hooks/use-step-loop";
 import { consumeResult, restartConsumeClocks, stepConsume } from "@/lib/consume";
@@ -14,6 +15,7 @@ function createJob(manifest: PackageManifest): InstallPackageJob {
     status: "pending",
     chunkSets: manifest.chunkSets.map(
       (chunkSet): ChunkSetProgress => ({
+        transferId: chunkSet.transferId,
         chunkSetId: chunkSet.chunkSetId,
         chunkCount: chunkSet.chunkCount,
         totalItemCount: chunkSet.totalItemCount,
@@ -34,12 +36,11 @@ function isJobComplete(job: InstallPackageJob): boolean {
 // consumes -- there is no createTransfer here at all, and no strategy picker.
 export function useInstallPackage(
   destination: InstallDestination,
-  getChunk: (chunkSetId: string, chunkId: number) => Uint8Array
+  getChunk: PackageChunkReader
 ) {
   const step = useCallback(
     async (job: InstallPackageJob): Promise<InstallPackageJob> => {
       const next: InstallPackageJob = { ...job, chunkSets: job.chunkSets ? [...job.chunkSets] : job.chunkSets };
-      const transferId = next.manifest.transferId;
 
       try {
         switch (next.status) {
@@ -56,10 +57,11 @@ export function useInstallPackage(
               break;
             }
             const pending = next.chunkSets[pendingIndex];
+            const { transferId } = pending;
 
             if (pending.chunksTransferred < pending.chunkCount) {
               const chunkId = pending.chunksTransferred;
-              const bytes = getChunk(pending.chunkSetId, chunkId);
+              const bytes = getChunk(transferId, pending.chunkSetId, chunkId);
               await destination.saveChunk(transferId, pending.chunkSetId, chunkId, bytes, pending.isMedia ?? false);
               pending.chunksTransferred += 1;
               break;

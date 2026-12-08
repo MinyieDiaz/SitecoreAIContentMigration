@@ -4,6 +4,7 @@ import { useCallback, useRef } from "react";
 import type { ClientSDK } from "@sitecore-marketplace-sdk/client";
 import * as clientTransfer from "@/lib/sitecore/clientTransfer";
 import { useStepLoop } from "@/hooks/use-step-loop";
+import { deleteSourceTransfers, stepCreateSourceTransfers, stepPrepareSourceTransfers } from "@/lib/sourceTransfers";
 import { PackageArchiveWriter, downloadBlob, packageFileName } from "@/lib/packages/archive";
 import { PACKAGE_FORMAT_VERSION } from "@/lib/types";
 import type { GeneratePackageJob, PackageChunkSetManifest, PackageManifest, SelectedItem } from "@/lib/types";
@@ -31,42 +32,21 @@ export function useGeneratePackage(client: ClientSDK, sourceContextId: string, s
       try {
         switch (next.status) {
           case "pending": {
-            const transferId = crypto.randomUUID();
-            await clientTransfer.createTransfer(client, sourceContextId, {
-              transferId,
-              dataTrees: next.items.map((item) => ({
-                itemPath: item.path,
-                scope: item.scope,
-                mergeStrategy: item.mergeStrategy,
-              })),
-            });
-            next.sourceTransferId = transferId;
-            next.preparingSince = Date.now();
-            next.status = "preparing";
-            writerRef.current = new PackageArchiveWriter();
+            if (await stepCreateSourceTransfers(client, sourceContextId, next)) {
+              next.status = "preparing";
+              writerRef.current = new PackageArchiveWriter();
+            }
             break;
           }
 
           case "preparing": {
-            const transferId = next.sourceTransferId;
-            if (!transferId) throw new Error("Missing source transfer ID");
-
-            const chunkSets = await clientTransfer.pollPreparedChunkSets(
-              client,
-              sourceContextId,
-              transferId,
-              next.items.map((item) => item.path),
-              next.preparingSince ?? Date.now()
-            );
-            if (!chunkSets) break;
-            next.chunkSets = chunkSets;
-            next.status = "transferring-chunks";
+            if (await stepPrepareSourceTransfers(client, sourceContextId, next)) {
+              next.status = "transferring-chunks";
+            }
             break;
           }
 
           case "transferring-chunks": {
-            const transferId = next.sourceTransferId;
-            if (!transferId) throw new Error("Missing source transfer ID");
             if (!next.chunkSets) throw new Error("Missing chunk set metadata");
 
             const pendingIndex = next.chunkSets.findIndex((chunkSet) => !chunkSet.completed);
@@ -81,13 +61,13 @@ export function useGeneratePackage(client: ClientSDK, sourceContextId: string, s
               const chunk = await clientTransfer.getChunk(
                 client,
                 sourceContextId,
-                transferId,
+                pending.transferId,
                 pending.chunkSetId,
                 chunkId
               );
               const bytes = new Uint8Array(await chunk.arrayBuffer());
               if (!writerRef.current) throw new Error("Package writer was not initialized");
-              writerRef.current.addChunk(pending.chunkSetId, chunkId, bytes);
+              writerRef.current.addChunk(pending.transferId, pending.chunkSetId, chunkId, bytes);
               pending.chunksTransferred += 1;
               break;
             }
@@ -100,11 +80,12 @@ export function useGeneratePackage(client: ClientSDK, sourceContextId: string, s
           }
 
           case "packaging": {
-            if (!next.chunkSets || !next.sourceTransferId || !writerRef.current) {
+            if (!next.chunkSets || !writerRef.current) {
               throw new Error("Missing chunk set metadata");
             }
 
             const chunkSets: PackageChunkSetManifest[] = next.chunkSets.map((chunkSet, itemIndex) => ({
+              transferId: chunkSet.transferId,
               chunkSetId: chunkSet.chunkSetId,
               chunkCount: chunkSet.chunkCount,
               totalItemCount: chunkSet.totalItemCount ?? 0,
@@ -117,13 +98,12 @@ export function useGeneratePackage(client: ClientSDK, sourceContextId: string, s
               packageId: next.jobId,
               createdAt: new Date().toISOString(),
               sourceEnvironment: sourceEnvironmentLabel,
-              transferId: next.sourceTransferId,
               items: next.items,
               chunkSets,
             };
 
             const blob = await writerRef.current.finish(manifest);
-            await clientTransfer.deleteTransfer(client, sourceContextId, next.sourceTransferId);
+            await deleteSourceTransfers(client, sourceContextId, next.sourceTransfers);
             downloadBlob(blob, packageFileName(sourceEnvironmentLabel));
             next.status = "done";
             break;

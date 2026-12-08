@@ -60,8 +60,9 @@ export function ReviewTransferStep({
       <div>
         <h2 className="text-lg font-semibold">Review &amp; transfer</h2>
         <p className="text-sm text-muted-foreground">
-          All {selections.length} selected item{selections.length === 1 ? "" : "s"} are sent as a single
-          transfer, each keeping its own scope and merge strategy.
+          All {selections.length} selected item{selections.length === 1 ? "" : "s"} are sent together, each
+          keeping its own scope and merge strategy. Media library items travel in their own transfer alongside
+          the rest.
         </p>
       </div>
 

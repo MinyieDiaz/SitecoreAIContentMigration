@@ -141,30 +141,17 @@ function assertTransferNotEmpty(chunkSets: ChunkSetStatus[]): void {
   }
 }
 
-// The status response doesn't say which selected items went into which chunk
-// set, and it isn't one chunk set per item: a live two-item transfer came back
-// as a single chunk set. When the counts do match, submission order is assumed
-// to line up (as this app always has); otherwise isMedia can only be resolved
-// when every selected item agrees on it.
-function resolveChunkSetIsMedia(itemPaths: string[], chunkSetCount: number): boolean[] {
-  const itemIsMedia = itemPaths.map(isMediaItemPath);
-  if (chunkSetCount === itemPaths.length) return itemIsMedia;
-  if (itemIsMedia.every((isMedia) => isMedia === itemIsMedia[0])) {
-    return Array<boolean>(chunkSetCount).fill(itemIsMedia[0] ?? false);
-  }
-  throw new ClientTransferError(
-    "Source grouped media library and other items together in a way this app can't tell apart — transfer media library items separately from other content"
-  );
-}
-
 // One "preparing" step: checks the source transfer's State once. Returns the
 // chunk sets once it's Completed, or waits out the poll interval and returns
-// null so the caller's step loop can re-render and call again.
+// null so the caller's step loop can re-render and call again. isMedia comes
+// from the caller: a source transfer only ever holds media library items or
+// only other items (see SourceTransfer in types.ts), so it applies to every
+// chunk set the transfer produced.
 export async function pollPreparedChunkSets(
   client: ClientSDK,
   sitecoreContextId: string,
   transferId: string,
-  itemPaths: string[],
+  isMedia: boolean,
   preparingSince: number
 ): Promise<ChunkSetProgress[] | null> {
   const status = await getTransferStatus(client, sitecoreContextId, transferId);
@@ -186,14 +173,14 @@ export async function pollPreparedChunkSets(
   }
 
   assertTransferNotEmpty(status.chunkSets);
-  const isMedia = resolveChunkSetIsMedia(itemPaths, status.chunkSets.length);
-  return status.chunkSets.map((chunkSet, index) => ({
+  return status.chunkSets.map((chunkSet) => ({
+    transferId,
     chunkSetId: chunkSet.chunkSetId,
     chunkCount: chunkSet.chunkCount,
     totalItemCount: chunkSet.totalItemCount,
     chunksTransferred: 0,
     completed: false,
-    isMedia: isMedia[index],
+    isMedia,
   }));
 }
 
