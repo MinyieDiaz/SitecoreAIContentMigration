@@ -106,17 +106,23 @@ render correctly in the Explorer's history.
 
 ## One job, one or more chunk sets, one blob per chunk set
 
-A `TransferJob` (client-side state in `src/hooks/use-transfer-job.ts`) creates exactly one Content Transfer
-operation whose `dataTrees` array carries every selected item in a single `createTransfer` call. The API splits
-that into **one or more chunk sets**, and each completed chunk set becomes its own independent `.raif` file that
-must be separately consumed by the Item Transfer API (via the SDK's `consumeFile`). There is no batched "consume
-everything at once" endpoint. Concretely:
-- Chunk sets are **not** one per selected item — a live two-item transfer came back as a single chunk set — and
-  the status response doesn't say which items a chunk set holds. Never index `job.items` by chunk set position.
-  Progress and outcomes are reported per chunk set ("part") on Review. `isMedia` is resolved once when the
-  transfer is prepared (`resolveChunkSetIsMedia` in `clientTransfer.ts`): index-aligned when the counts happen
-  to match, otherwise only when every selected item agrees on it — a mixed media/non-media selection whose
-  counts don't match fails with a "transfer media library items separately" error.
+A `TransferJob` (client-side state in `src/hooks/use-transfer-job.ts`) creates **one Content Transfer operation
+per media group**: media library items in one, everything else in another (`groupItemsByMedia` in
+`src/lib/sourceTransfers.ts`), so a selection that's all one kind is a single `createTransfer` call. The API
+splits each transfer into **one or more chunk sets**, and each completed chunk set becomes its own independent
+`.raif` file that must be separately consumed by the Item Transfer API (via the SDK's `consumeFile`). There is
+no batched "consume everything at once" endpoint. Concretely:
+- Why the split: `saveChunk` needs each chunk's `isMedia`. The docs say to read it from `getChunk`'s
+  `Content-Disposition` header, but the SDK's `getChunk` only returns a `Blob`, and the status response doesn't
+  say which items a chunk set holds. Splitting by group makes every chunk set of a transfer share its group's
+  `isMedia`. Each `ChunkSetProgress` carries its own `transferId`; never use a job-level ID for chunk calls.
+  The wizard and Packages' generate job share the create/prepare steps in `sourceTransfers.ts`.
+- Chunk sets are **not** one per selected item — a live two-item transfer came back as a single chunk set.
+  Never index `job.items` by chunk set position. Progress and outcomes are reported per chunk set ("part") on
+  Review.
+- Package manifests are format version 2: `transferId` lives on each chunk set, and chunks are archived under
+  `chunks/{transferId}/{chunkSetId}/`. `readPackageArchive` still reads version 1 packages (single top-level
+  `transferId`, `chunks/{chunkSetId}/`).
 - Each chunk set carries its own destination pipeline once its chunks are uploaded: `completeChunkSet` →
   `blobName`, then `consumeFile` → `consumeRequested: true` (not a resolved destination source name — see the
   OpenAPI notes above on why the SDK's `consumeFile` can't hand one back), then `getBlobState` polled until

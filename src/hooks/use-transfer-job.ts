@@ -5,6 +5,7 @@ import type { ClientSDK } from "@sitecore-marketplace-sdk/client";
 import * as clientTransfer from "@/lib/sitecore/clientTransfer";
 import { useStepLoop } from "@/hooks/use-step-loop";
 import { consumeResult, restartConsumeClocks, stepConsume } from "@/lib/consume";
+import { deleteSourceTransfers, stepCreateSourceTransfers, stepPrepareSourceTransfers } from "@/lib/sourceTransfers";
 import type { SelectedItem, TransferJob } from "@/lib/types";
 
 function createJob(selections: SelectedItem[]): TransferJob {
@@ -60,34 +61,15 @@ async function stepJob(
 }
 
 async function stepPending(client: ClientSDK, job: TransferJob, sourceContextId: string): Promise<void> {
-  const transferId = crypto.randomUUID();
-  await clientTransfer.createTransfer(client, sourceContextId, {
-    transferId,
-    dataTrees: job.items.map((item) => ({
-      itemPath: item.path,
-      scope: item.scope,
-      mergeStrategy: item.mergeStrategy,
-    })),
-  });
-  job.sourceTransferId = transferId;
-  job.preparingSince = Date.now();
-  job.status = "preparing";
+  if (await stepCreateSourceTransfers(client, sourceContextId, job)) {
+    job.status = "preparing";
+  }
 }
 
 async function stepPreparing(client: ClientSDK, job: TransferJob, sourceContextId: string): Promise<void> {
-  const transferId = job.sourceTransferId;
-  if (!transferId) throw new Error("Missing source transfer ID");
-
-  const chunkSets = await clientTransfer.pollPreparedChunkSets(
-    client,
-    sourceContextId,
-    transferId,
-    job.items.map((item) => item.path),
-    job.preparingSince ?? Date.now()
-  );
-  if (!chunkSets) return;
-  job.chunkSets = chunkSets;
-  job.status = "transferring-chunks";
+  if (await stepPrepareSourceTransfers(client, sourceContextId, job)) {
+    job.status = "transferring-chunks";
+  }
 }
 
 async function stepTransferringChunks(
@@ -96,8 +78,6 @@ async function stepTransferringChunks(
   sourceContextId: string,
   destinationContextId: string
 ): Promise<void> {
-  const transferId = job.sourceTransferId;
-  if (!transferId) throw new Error("Missing source transfer ID");
   if (!job.chunkSets) throw new Error("Missing chunk set metadata");
 
   const pendingChunkSetIndex = job.chunkSets.findIndex((chunkSet) => !chunkSet.completed);
@@ -106,6 +86,7 @@ async function stepTransferringChunks(
     return;
   }
   const pendingChunkSet = job.chunkSets[pendingChunkSetIndex];
+  const { transferId } = pendingChunkSet;
 
   if (pendingChunkSet.chunksTransferred < pendingChunkSet.chunkCount) {
     const chunkId = pendingChunkSet.chunksTransferred;
@@ -161,9 +142,7 @@ async function stepConsuming(
   });
   if (!settled) return;
 
-  if (job.sourceTransferId) {
-    await clientTransfer.deleteTransfer(client, sourceContextId, job.sourceTransferId);
-  }
+  await deleteSourceTransfers(client, sourceContextId, job.sourceTransfers);
   const { status, error } = consumeResult(job.chunkSets);
   job.status = status;
   job.error = error;
@@ -181,10 +160,12 @@ export function useTransferJob(client: ClientSDK, sourceContextId: string, desti
     [run]
   );
 
-  // Resumable once the source transfer exists: chunks already copied, chunk
-  // sets already completed, and imports already confirmed are kept. Wait
-  // clocks restart so a resumed poll isn't immediately over its time limit.
-  const canResume = Boolean(job?.failedAt && job.failedAt !== "pending" && job.sourceTransferId);
+  // Resumable once the source transfers exist: transfers already prepared,
+  // chunks already copied, chunk sets already completed, and imports already
+  // confirmed are kept. Wait clocks restart so a resumed poll isn't
+  // immediately over its time limit. A failure while creating transfers isn't
+  // resumable -- createTransfer isn't safe to repeat, so Start over instead.
+  const canResume = Boolean(job?.failedAt && job.failedAt !== "pending" && job.sourceTransfers?.length);
 
   const resume = useCallback(() => {
     if (!job?.failedAt || !canResume) return;
@@ -198,19 +179,19 @@ export function useTransferJob(client: ClientSDK, sourceContextId: string, desti
     });
   }, [job, canResume, run]);
 
-  // Throws away all progress and creates a new source transfer. The old one is
-  // deleted best-effort -- it's only cleanup, so a failure there is ignored.
+  // Throws away all progress and creates new source transfers. The old ones
+  // are deleted best-effort -- it's only cleanup, so a failure there is ignored.
   const startOver = useCallback(() => {
     if (!job) return;
-    if (job.sourceTransferId) {
-      clientTransfer.deleteTransfer(client, sourceContextId, job.sourceTransferId).catch(() => {});
+    for (const transfer of job.sourceTransfers ?? []) {
+      clientTransfer.deleteTransfer(client, sourceContextId, transfer.transferId).catch(() => {});
     }
     run({
       ...job,
       status: "pending",
       error: undefined,
       failedAt: undefined,
-      sourceTransferId: undefined,
+      sourceTransfers: undefined,
       preparingSince: undefined,
       chunkSets: undefined,
     });
